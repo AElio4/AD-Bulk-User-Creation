@@ -1,246 +1,94 @@
 # Active Directory Bulk User Creation
 
-## Project Overview
+This PowerShell script reads a list of 200 new employees and gives each one an Active Directory account, with a consistent username, the right department, and a temporary password they have to change at first logon. It's built in my home lab, and all the people are made up.
 
-This project documents building a PowerShell script that creates Active Directory users in bulk from a CSV file. Each user gets a consistent username and UPN, is checked against existing accounts to avoid duplicates, and is placed in an Organizational Unit that matches their department. The final script was tested with 200 users across five department OUs. Revisiting the project later, I found the original run had silently skipped four people, fixed the script, and traced the account creation in the domain controller's Security log.
+<img src="screenshots/01-users-by-department.png" width="500">
 
-I started from a well-known lab script that creates users from a plain list of names, then built my own version step by step to handle the things a real help desk or sysadmin would care about: naming standards, duplicates, departments, and forcing a password change at first logon.
+## How It Started
 
-## Goals
+I began with Josh Madakor's lab script, which creates users from a plain list of names. It works, but a real help desk gets more than a name. New hires come with a department and a job title, and somebody has to decide what their username is and what happens when it's taken.
 
-* Generate realistic test user data
-* Build a username and UPN standard (first initial + last name)
-* Check for existing accounts before creating new ones
-* Place users in department OUs automatically
-* Validate results in PowerShell and Active Directory Users and Computers (ADUC)
-* Document the troubleshooting along the way
-* Trace account creation in the Security event log
+So I built my own version around a CSV, using ChatGPT to learn the PowerShell as I went. I added one piece at a time and ran it before moving on: read the file, build the username, check whether it exists, create one user, then ten, then sort them into departments.
 
-## Lab Environment
+<img src="screenshots/02-building-usernames.png" width="600">
 
-* Windows Server 2019 Domain Controller (`mydomain.com`)
-* Active Directory Domain Services
-* PowerShell ISE with the ActiveDirectory module
-* Online test data generator for the CSV
-* Part of a wider home lab with Pi-hole and OPNsense
+Then I ran all 200. The script finished without an error, and I thought I was done.
 
-## Skills Demonstrated
+## The Four Missing People
 
-* Active Directory administration
-* Organizational Unit design
-* PowerShell scripting and automation
-* CSV data handling
-* Identity and account lifecycle basics
-* Troubleshooting and validation
-* Windows Security event log analysis (Event ID 4720)
+The count was four short. My usernames are first initial plus last name, and the file had four pairs of people who end up with the same one:
 
----
-
-## Final Result
-
-200 users created from a CSV and sorted into IT, Human Resources, Accounting, Sales, and Operations OUs.
-
-<img src="screenshots/12-200-users-it.png" width="500"> <img src="screenshots/13-200-users-accounting.png" width="500">
-
----
-
-## Starting Point
-
-The domain already had `_ADMINS` and `_USERS` OUs from an earlier lab run that created users from a list of names.
-
-<img src="screenshots/01-starting-ous.png" width="700">
-
----
-
-## Building the Test Data
-
-I generated fake employee records with department, job title, and company columns, then trimmed them into a clean 10 user test set before scaling up.
-
-<img src="screenshots/02-generating-test-data.png" width="800">
-
-<img src="screenshots/03-finalized-csv.png" width="800">
-
----
-
-## Building the Script Step by Step
-
-### Usernames
-
-The first pass produced mixed case usernames, so I added `.ToLower()` for a consistent standard.
-
-<img src="screenshots/04-building-usernames.png" width="600">
-
-### Usernames and UPNs
-
-<img src="screenshots/05-username-and-upn.png" width="650">
-
-### Checking for Existing Accounts
-
-Before automating account creation I tested how `Get-ADUser` responds when an account does and does not exist. No output means the username is free.
-
-<img src="screenshots/06-existing-user-check.png" width="650">
-
-### First Run on a Single User
-
-I tested account creation on only the first CSV row (`$ADUsers[0]`) before running the full list.
-
-<img src="screenshots/07-first-single-user-run.png" width="750">
-
-<img src="screenshots/08-verify-created-user.png" width="750">
-
----
-
-## Problems Encountered
-
-### 1. A typo that hid duplicates
-
-The duplicate check used `SameAccountName` instead of `SamAccountName`. Instead of failing loudly, the check returned nothing, so the script reported an existing user as "available" and `New-ADUser` then failed.
-
-<img src="screenshots/troubleshooting/01-samaccountname-typo.png" width="700">
-
-<img src="screenshots/troubleshooting/02-typo-says-available-then-fails.png" width="800">
-
-After fixing the attribute name, the script correctly skipped the existing account and created the rest.
-
-<img src="screenshots/09-duplicate-check-working.png" width="650">
-
-### 2. Property name typo during verification
-
-`UserPricipalName` caused `Get-ADUser` to reject the query. Correcting it to `UserPrincipalName` returned the expected properties.
-
-<img src="screenshots/troubleshooting/03-upn-property-typo.png" width="800">
-
-### 3. Users not landing in their department OU
-
-I created the department OUs and added a `switch` statement to pick the OU, but placed it above the loop, where `$Department` had no value yet, and `$OU` was reset afterward. Every user went to the parent `_USERS` OU. Moving the `switch` inside the loop fixed it.
-
-<img src="screenshots/troubleshooting/04-switch-outside-loop.png" width="800">
-
-<img src="screenshots/troubleshooting/05-users-landed-in-parent-ou.png" width="550">
-
-### 4. Four people silently never created
-
-When reviewing the project later, I found that the 200 user CSV contained four pairs of people who produce the same username:
-
-| First person (created) | Second person (skipped) | Username |
+| Got the username | Skipped by the first version | Username |
 |---|---|---|
 | Lucile Garner | Landon Garner | `lgarner` |
 | Ricardo Sims | Rachel Sims | `rsims` |
 | Micheal Ortega | Myrtie Ortega | `mortega` |
 | Lola Underwood | Luke Underwood | `lunderwood` |
 
-My duplicate check could not tell "this person already exists" apart from "a different person already has this username", so it printed `already exists` and moved on. The run created 196 users, not 200, with no error. In a real company, that would be four new hires with no account on their first day.
+<img src="screenshots/03-usernames-already-taken.png" width="800">
 
-<img src="screenshots/troubleshooting/06-four-users-never-created.png" width="800">
+My duplicate check asked "is this username taken?" when the real question was "does this person already have an account?" When Landon Garner's turn came, the script saw `lgarner`, printed `already exists`, and moved on. It created 196 users and reported no errors. The gap turned up when the project was reviewed and the accounts were compared to the file.
 
-The final script now skips a person only if that same person already exists, and gives a different person a numbered username (`lgarner2`). This also makes it safe to re-run the same CSV.
+The fixed script checks for the person first. If someone else has the username, the new person gets a number, so Landon became `lgarner2`. In a real company, those four would have been new hires who couldn't log in on their first day.
 
----
+Here is the finished script run against the same file again. "Skipped" now means the person already has an account, so all 200 are accounted for:
 
-## Resolution
+<img src="screenshots/04-all-200-exist.png" width="500">
 
-With the `switch` inside the loop, each user was routed to the correct OU and existing accounts were skipped.
+## Making the Script Fail Loudly
 
-<img src="screenshots/10-department-ous-created.png" width="650">
+Fixing the usernames turned up a second problem. I ran the new version without opening PowerShell as Administrator, so Windows refused with `Access is denied`. That was the right answer from Windows, but right under the error, my script printed `Created`.
 
-<img src="screenshots/11-department-routing-output.png" width="800">
+<img src="screenshots/05-denied-but-created.png" width="800">
 
----
+By default, PowerShell can show an error and carry on to the next line, and my next line said it had worked. Now a failure stops that user, prints `FAILED`, and is counted separately. The last line of every run shows created, skipped and failed, so I can compare it to the number of people in the file.
 
-## Revisiting the Project: Fixing the Silent Failure
+## What It Looks Like to a Security Team
 
-I rewrote the script so it can tell "this person already exists" apart from "someone else has this username", then re-ran it against the same 200 user CSV.
+Every new account writes Event ID 4720 to the domain controller's Security log. My import and an attacker creating backdoor accounts leave the same event behind, so I sent those logs to my Wazuh SIEM and [wrote a rule](detections/wazuh-account-bursts.xml) for it: 10 or more accounts created by the same admin within two minutes.
 
-### Preview with -WhatIf
+Then I set it off on purpose by creating 25 test accounts. The first nine came in as low-level records, the tenth raised **a level 10 alert**, and the rest didn't raise another. An analyst gets one alert to look at instead of a pile of them.
 
-`-WhatIf` shows what would happen without changing anything. 196 existing users were skipped and the four missing people were planned with numbered usernames.
+<img src="screenshots/06-burst-alert.png" width="800">
 
-<img src="screenshots/fixed-script/01-whatif-preview.png" width="800">
+A burst that matches an onboarding ticket is a normal Monday. One without a ticket is worth a phone call.
 
-### 5. "Access is denied" on the real run
+An attacker may only need one account, so I also played the attacker and made one from the command prompt with `net user`. The Windows event told me an account was created. Sysmon told me how, including the exact command.
 
-The first real run failed with `Access is denied` because PowerShell was not running as Administrator. On a domain controller, User Account Control strips admin rights from a normal window, even for a Domain Admin.
+<img src="screenshots/07-sysmon-net-user.png" width="550">
 
-Worse, the script still printed `Created` for each user. `New-ADUser` errors don't stop a script by default, so it carried on as if everything had worked: the same kind of silent failure as Problem 4, this time in the new code. The final script uses `-ErrorAction Stop` with `try/catch`, so a failure prints a red `FAILED` line and is counted separately (`Created / Skipped / Failed`).
+Wazuh's built-in rule flagged that at level 12, but it labeled the account as a local one (MITRE T1136.001). The command used `/domain`, so it was really a domain account (T1136.002). Vendor rules are a good starting point, and they still need checking.
 
-<img src="screenshots/troubleshooting/07-access-denied-but-reported-created.png" width="800">
+## What I Learned
 
-### Successful run as Administrator
+* **"No errors" doesn't mean it worked.** Count the results and compare them to what you started with.
+* **Make scripts fail loudly.** A clear failure gets fixed the same day. A quiet one waits for someone to notice.
+* **Test a check against something you know is there.** An early version had a typo in the attribute name, so it reported existing users as available.
+* **Start small.** I tested on one record, then ten, before running all 200. That's how I caught users landing in the wrong OU while it was still easy to fix.
+* **A new account in the log isn't always a working account.** When a password fails the domain policy, Windows can still leave a disabled account and a 4720 event behind.
 
-Run from an elevated window, all four users were created in their department OUs. (This run used the version before the `try/catch` fix, so its summary line has no `Failed` count.)
+## What's Next
 
-<img src="screenshots/fixed-script/02-real-run-as-admin.png" width="800">
+* Match people on an employee ID. The script tells people apart by full name, which works for this file, but a bigger company will have two John Smiths.
+* Add department security groups and an offboarding script.
+* Alert when someone is added to a privileged group like Domain Admins.
 
-<img src="screenshots/fixed-script/03-four-users-verified.png" width="800">
+## Under the Hood
 
-### Final check
+Windows Server 2019 domain controller, PowerShell, Sysmon and Wazuh 4.14, in a lab-only domain. All the people are fake.
 
-A final `-WhatIf` run of the finished script confirms all 200 people from the CSV now exist, and that re-running the same file is safe.
-
-<img src="screenshots/fixed-script/05-final-rerun-all-200-exist.png" width="500">
-
----
-
-## Security Perspective: What Account Creation Looks Like in the Logs
-
-Every new account writes **Event ID 4720 (A user account was created)** to the domain controller's Security log. This is the event a SOC analyst or SIEM rule watches for, because an attacker creating a backdoor account produces the same event.
-
-<img src="screenshots/fixed-script/04-event-4720-user-created.png" width="700">
-
-Things I noticed in the event:
-
-* **The account starts disabled** (`Account Disabled`, UAC `0x11`). `New-ADUser` creates the object first, then sets the password and enables it, which generates follow-up events (4722 account enabled, 4724 password reset, 4738 account changed). One script command produces a chain of events, not just one.
-* **`Password Last Set: <never>`** at creation time, then set immediately after.
-* **The event timestamp did not match my local time.** The VM's time zone differs from my host's. When logs are forwarded to a SIEM, mismatched clocks and time zones make it hard to correlate events across systems.
-
-Creating 200 accounts in a few minutes produces a burst of 4720 events from one admin account. In a real environment, that pattern is worth alerting on if it is not tied to an onboarding ticket.
-
----
-
-## Scripts
-
-| Script | Purpose |
+| File | What it does |
 |---|---|
-| [`Import-BulkADUsers.ps1`](scripts/Import-BulkADUsers.ps1) | My final script: CSV import, duplicate handling, department OUs |
-| [`Create-UsersFromNameList.ps1`](scripts/Create-UsersFromNameList.ps1) | Cleaned up version of the starting script (names.txt) |
-| [`Generate-RandomUsers.ps1`](scripts/Generate-RandomUsers.ps1) | Creates random test accounts for lab noise |
+| [`scripts/Import-BulkADUsers.ps1`](scripts/Import-BulkADUsers.ps1) | The final script: CSV import, usernames, department OUs |
+| [`scripts/Generate-RandomUsers.ps1`](scripts/Generate-RandomUsers.ps1) | Makes random accounts for testing detections |
+| [`scripts/Create-UsersFromNameList.ps1`](scripts/Create-UsersFromNameList.ps1) | A cleaned-up version of the script I started from |
+| [`detections/wazuh-account-bursts.xml`](detections/wazuh-account-bursts.xml) | The Wazuh rules |
 
-All three support `-WhatIf` so you can preview changes before anything is created.
+Every script supports `-WhatIf`, which previews the changes without making them. The temporary password is typed in at run time and never saved, and users have to change it at first logon.
 
 ```powershell
-.\Import-BulkADUsers.ps1 -CsvPath .\sample-data\test10.csv -WhatIf
+.\scripts\Import-BulkADUsers.ps1 -CsvPath .\sample-data\test10.csv -WhatIf
 ```
-
----
-
-## Security Notes
-
-* **Lab use only.** These scripts are built for an isolated lab domain.
-* **No passwords in the scripts.** The temporary password is entered at run time with `Read-Host -AsSecureString`, so it is never saved in the file or in Git history.
-* **Users must change the password at first logon** (`-ChangePasswordAtLogon $true`). The earlier name list scripts used `-PasswordNeverExpires`, which I removed.
-* **Least privilege.** Run as an account that only has rights to create users in the target OUs, not a Domain Admin, where possible.
-* **All data is fake.** The CSV was generated; no real people are in it.
-
----
-
-## Lessons Learned
-
-* Test on one record before running a whole list.
-* "No errors" is not the same as "everything worked". Count the results and compare them to the input.
-* A typo in an AD filter can fail silently instead of throwing an error, so verify that checks actually work against a known existing account.
-* Variable scope matters: logic that depends on each row has to live inside the loop.
-* Verify in both PowerShell and ADUC.
-* Run AD admin scripts from an elevated window, and make scripts fail loudly (`-ErrorAction Stop`).
-* Every admin action leaves a trail in the Security log. Knowing what normal looks like is what makes abnormal stand out.
-* Plan the OU structure before creating users.
-
-## Next Steps
-
-* Add users to department security groups
-* Export a log of created accounts to CSV
-* Disable and offboard users from a CSV
-* Forward the DC's Security log to Wazuh and build an alert for bursts of 4720 events
-* Use these accounts as test identities for logon and password spray detection
 
 ## Credits
 

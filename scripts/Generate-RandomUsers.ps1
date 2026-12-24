@@ -6,13 +6,16 @@
     LAB USE ONLY. Fills a lab domain with test accounts (for example, to have
     "noise" to search through in Wazuh or Splunk later).
 
-    Fixes from the original version:
+    Changes from the AD_PS lab script this is based on (see Credits in the README):
       - $fisrtName typo meant GivenName was always empty
       - Get-Random -Maximum is exclusive, so "Count - 1" skipped the last letter
       - Loop started at 1 with -lt, so it made one account fewer than asked
       - The target OU was never created
       - Duplicate usernames were not handled
       - The password was hardcoded in plain text
+      - A password that failed the domain policy still counted as "Created"
+        and left a disabled account behind (AD logs 4720 before it checks
+        the password)
 
 .EXAMPLE
     .\Generate-RandomUsers.ps1 -Count 100 -WhatIf
@@ -56,6 +59,7 @@ function New-RandomName {
 }
 
 $Created = 0
+$Failed  = 0
 while ($Created -lt $Count) {
     $FirstName = New-RandomName
     $LastName  = New-RandomName
@@ -68,19 +72,36 @@ while ($Created -lt $Count) {
 
     if ($PSCmdlet.ShouldProcess($Username, "Create user")) {
         Write-Host "Creating user: $Username" -BackgroundColor Black -ForegroundColor Cyan
-        New-ADUser -Name $Username `
-                   -GivenName $FirstName `
-                   -Surname $LastName `
-                   -DisplayName $Username `
-                   -SamAccountName $Username `
-                   -UserPrincipalName "$Username@$UPNSuffix" `
-                   -EmployeeID $Username `
-                   -AccountPassword $Password `
-                   -ChangePasswordAtLogon $true `
-                   -Path $OUPath `
-                   -Enabled $true
+        try {
+            New-ADUser -Name $Username `
+                       -GivenName $FirstName `
+                       -Surname $LastName `
+                       -DisplayName $Username `
+                       -SamAccountName $Username `
+                       -UserPrincipalName "$Username@$UPNSuffix" `
+                       -EmployeeID $Username `
+                       -AccountPassword $Password `
+                       -ChangePasswordAtLogon $true `
+                       -Path $OUPath `
+                       -Enabled $true `
+                       -ErrorAction Stop
+        }
+        catch [Microsoft.ActiveDirectory.Management.ADPasswordComplexityException] {
+            # AD creates the account first, then rejects the password, which leaves
+            # a disabled account behind. Remove it, and stop: every other user
+            # would fail the same way.
+            Get-ADUser -Filter "SamAccountName -eq '$Username'" | Remove-ADUser -Confirm:$false
+            Write-Warning "Password does not meet the domain policy. Removed the half-created '$Username'. Nothing else was created; run again with a stronger password."
+            break
+        }
+        catch {
+            Write-Warning "Failed to create ${Username}: $($_.Exception.Message)"
+            $Failed++
+            if ($Failed -ge 5) { Write-Warning "5 failures, stopping."; break }
+            continue
+        }
     }
     $Created++
 }
 
-Write-Host "Done. Created $Created users in $OUPath"
+Write-Host "Done. Created $Created users in $OUPath ($Failed failed)"

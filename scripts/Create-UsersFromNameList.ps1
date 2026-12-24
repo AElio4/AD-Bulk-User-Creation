@@ -5,7 +5,7 @@
 .DESCRIPTION
     LAB USE ONLY.
 
-    Fixes from the original version:
+    Changes from the AD_PS lab script this is based on (see Credits in the README):
       - New-ADOrganizationalUnit ran every time and errored if _USERS existed
       - Duplicate usernames (e.g. two "J Smith"s) were not handled
       - Blank lines or single names in names.txt caused errors
