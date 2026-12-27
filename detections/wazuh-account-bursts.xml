@@ -1,0 +1,35 @@
+<!--
+  Tested 2026-12-09 on Wazuh 4.14.11 with a Windows Server 2019 DC: a
+  25-account burst raised one 100201 (level 10) on the 10th account and
+  100200 (level 3) for the other 24.
+
+  Goes in /var/ossec/etc/rules/local_rules.xml on the Wazuh manager.
+  Built-in rule 60109 fires on Windows "account created/enabled" events, so
+  the first rule narrows it to 4720 only, and the second counts them.
+
+  Why it matters: an attacker who gets admin rights can create backdoor
+  accounts (MITRE T1136.002), and the same burst pattern is what this
+  repo's 200-user import looked like. A burst tied to an onboarding ticket is
+  normal; one without a ticket is worth a look.
+-->
+<group name="windows,ad_lifecycle,">
+
+  <!-- Every user account creation (Event ID 4720) -->
+  <rule id="100200" level="3">
+    <if_sid>60109</if_sid>
+    <field name="win.system.eventID">^4720$</field>
+    <description>AD: user account $(win.eventdata.targetUserName) created by $(win.eventdata.subjectUserName)</description>
+    <mitre><id>T1136.002</id></mitre>
+  </rule>
+
+  <!-- 10 or more created by the same admin within 2 minutes.
+       ignore="120": after it fires, stay quiet for 2 minutes so one
+       200-user import is a handful of alerts, not ~20. -->
+  <rule id="100201" level="10" frequency="10" timeframe="120" ignore="120">
+    <if_matched_sid>100200</if_matched_sid>
+    <same_field>win.eventdata.subjectUserName</same_field>
+    <description>AD: burst of user account creation by $(win.eventdata.subjectUserName) (10+ in 2 minutes)</description>
+    <mitre><id>T1136.002</id></mitre>
+  </rule>
+
+</group>
