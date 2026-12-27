@@ -12,6 +12,8 @@
          when a different person already has it (lgarner -> lgarner2)
       3. Picks the department OU (IT, Human Resources, Accounting, Sales, Operations)
       4. Creates the user with a temporary password they must change at first logon
+      5. Removes the half-created account and stops if the password breaks the
+         domain policy, because AD creates the account before it checks the password
 
     Expected CSV columns: first, last, department, job title, company
 
@@ -98,8 +100,16 @@ foreach ($User in $ADUsers) {
     # This matches on the full name, so re-running the same CSV is safe.
     $DisplayName = "$Firstname $Lastname"
     $SafeName    = $DisplayName -replace "'", "''"
-    if (Get-ADUser -Filter "Name -eq '$SafeName'") {
-        Write-Host "$DisplayName already exists, skipping" -ForegroundColor DarkGray
+    $Existing = Get-ADUser -Filter "Name -eq '$SafeName'"
+    if ($Existing) {
+        # "Exists" only counts as done if the person can log in, so point out
+        # disabled accounts instead of skipping them quietly
+        if ($Existing.Enabled -contains $false) {
+            Write-Warning "$DisplayName already exists, but the account is DISABLED. Check it by hand."
+        }
+        else {
+            Write-Host "$DisplayName already exists, skipping" -ForegroundColor DarkGray
+        }
         $Skipped++
         continue
     }
@@ -144,6 +154,17 @@ foreach ($User in $ADUsers) {
 
             Write-Host "Created $DisplayName -> $UPN -> $OU" -ForegroundColor Cyan
             $Created++
+        }
+        catch [Microsoft.ActiveDirectory.Management.ADPasswordComplexityException] {
+            # AD creates the account first, then rejects the password, which leaves
+            # a disabled account behind. The next run would count that person as
+            # "already exists". Remove it, and stop: everyone else would fail the
+            # same way.
+            Get-ADUser -Filter "SamAccountName -eq '$Username'" | Remove-ADUser -Confirm:$false
+            Write-Host "FAILED  $DisplayName ($UPN): the password does not meet the domain policy." -ForegroundColor Red
+            Write-Warning "Removed the half-created '$Username' and stopped. Run again with a stronger password."
+            $Failed++
+            break
         }
         catch {
             Write-Host "FAILED  $DisplayName ($UPN): $($_.Exception.Message)" -ForegroundColor Red
